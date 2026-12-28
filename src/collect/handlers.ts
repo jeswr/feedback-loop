@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { validateAudio } from "./audio.ts";
-import type { Interview } from "./interview.ts";
+import type { Interview, Message } from "./interview.ts";
 import { buildModelRequest, type Interviewer, type ModelRequest } from "./model.ts";
 import { MAX_AUDIO_BYTES, submissionIdSchema, verifyReceipts } from "./receipts.ts";
 import {
@@ -21,7 +21,7 @@ const anthropicClient = (key: string): InterviewClient => ({
   async complete(request) {
     // Loaded only when a key is set, so a project without the interviewer need not install it.
     const { default: Anthropic } = await import("@anthropic-ai/sdk");
-    const client = new Anthropic({ apiKey: key, maxRetries: 0, timeout: 60_000, logLevel: "off" });
+    const client = new Anthropic({ apiKey: key, maxRetries: 0, timeout: 60_000, logLevel: "off", openTelemetry: false });
     const response = await client.messages.create(request);
     if (response.stop_reason !== "end_turn")
       throw new FeedbackError(
@@ -34,6 +34,33 @@ const anthropicClient = (key: string): InterviewClient => ({
       .join("");
   },
 });
+const YES = /^(yes|yes[,.]? that['’]?s right|correct|that['’]?s right)[.!]?$/i;
+const squash = (text: unknown) => (typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "");
+const shows = (message: string, summary: unknown) =>
+  squash(summary) !== "" && squash(message).includes(squash(summary));
+/**
+ * Whether the person has just confirmed the read-back they were shown: the interviewer's last
+ * message holds the summary word for word, and the answer to it is a plain yes. Neither the model
+ * nor the page can say so for them.
+ */
+function confirmsReadBack(messages: Message[], summary: unknown): boolean {
+  const [previous, last] = messages.slice(-2);
+  return (
+    previous?.role === "assistant" &&
+    shows(previous.content, summary) &&
+    last?.role === "user" &&
+    YES.test(last.content.trim())
+  );
+}
+/** The interviewer's message, or the summary itself when the message does not show it. */
+function readBack(reply: string, summary: string): string {
+  if (shows(reply, summary)) return reply;
+  const composed = `${summary}\n\nDid I get that right?`;
+  return composed.length <= 4000 ? composed : summary;
+}
+/** How long a storage check stands, so that asking for the status stays cheap. */
+const READY = 600_000;
+const NOT_READY = 60_000;
 // Input is validated before storage runs, so any storage failure is upstream (502), never
 // a 400 that would let the client treat a possibly committed record as unsaved.
 const upstream = <T>(work: Promise<T>) =>
@@ -57,6 +84,7 @@ export function createFeedbackHandlers(options: {
   client?: InterviewClient;
   store?: FeedbackStore;
   limiter?: typeof rateLimiter;
+  now?: () => number;
 }) {
   const { env, interview, interviewer } = options;
   const originOf = (request: Request) =>
@@ -64,6 +92,19 @@ export function createFeedbackHandlers(options: {
   const limiter = options.limiter ?? rateLimiter;
   // Recheck repository privacy and current credentials for each upload/submission.
   const storage = () => options.store ?? createGithubStore(interview, env);
+  const now = options.now ?? Date.now;
+  let checked: { ready: Promise<boolean>; until: number } | undefined;
+  const storageReady = () => {
+    if (!checked || checked.until <= now()) {
+      const entry = { ready: storage().ready().catch(() => false), until: now() + NOT_READY };
+      void entry.ready.then((ready) => {
+        entry.until = now() + (ready ? READY : NOT_READY);
+      });
+      checked = entry;
+    }
+    return checked.ready;
+  };
+  const interviewerOn = () => Boolean(interviewer && env.ANTHROPIC_API_KEY?.trim());
   async function protect(
     request: Request,
     kind: "turn" | "submit" | "audio",
@@ -129,10 +170,24 @@ export function createFeedbackHandlers(options: {
     get(request?: Request) {
       const origin = request && originOf(request);
       return json(
-        { hosted: Boolean(interviewer && env.ANTHROPIC_API_KEY?.trim()) },
+        { hosted: interviewerOn() },
         200,
         origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {},
       );
+    },
+    /** What is switched on. Sending counts only once the repository has answered as private. */
+    async status(request: Request) {
+      const origin = originOf(request);
+      const headers: Record<string, string> = origin
+        ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" }
+        : {};
+      const wait = limiter(visitorOf(request), "status");
+      if (wait !== undefined)
+        return json({ error: "Too many requests.", code: "rate_limited" }, 429, {
+          ...headers,
+          "Retry-After": String(Math.ceil(wait / 1000)),
+        });
+      return json({ interviewer: interviewerOn(), sending: await storageReady() }, 200, headers);
     },
     options(request: Request) {
       const origin = originOf(request);
@@ -194,29 +249,31 @@ export function createFeedbackHandlers(options: {
               502,
               "The interviewer returned an unknown question. Please use the plain form.",
             );
-          const lastUser = input.messages.at(-1);
-          const confirmation =
-            input.answers.confirmed === "yes" ||
-            (lastUser?.role === "user" &&
-              /^(yes|yes[, .]?( that.s right)?|correct|that.s right)[.!]?$/i.test(
-                lastUser.content.trim(),
-              ));
-          if (!confirmation) delete merged.confirmed;
-          const done =
-            r.done &&
-            confirmation &&
-            Boolean(input.answers.summary) &&
-            merged.confirmed === "yes" &&
-            Boolean(merged.summary);
+          const confirmed = confirmsReadBack(input.messages, input.answers.summary);
+          if (confirmed) {
+            // The model cannot swap the summary that was confirmed for another.
+            merged.summary = input.answers.summary as string;
+            merged.confirmed = "yes";
+          } else delete merged.confirmed;
+          const done = r.done && confirmed;
           if (!done && !question)
             throw new FeedbackError(
               502,
               "The interviewer couldn't choose a next question. Please use the plain form.",
             );
-          return json({ reply: r.reply, answers: merged, ...(question ? { question } : {}), done });
+          let reply = r.reply;
+          if (!done && question?.id === "confirmed") {
+            if (!squash(merged.summary))
+              throw new FeedbackError(
+                502,
+                "The interviewer couldn't read back your answers. Please use the plain form.",
+              );
+            reply = readBack(reply, merged.summary as string);
+          }
+          return json({ reply, answers: merged, ...(question ? { question } : {}), done });
         },
         () => {
-          if (!request.headers.get("content-type")?.startsWith("application/json"))
+          if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))
             throw new FeedbackError(415, "Send JSON.");
           declaredSize(request, 240_000);
         },
@@ -259,7 +316,7 @@ export function createFeedbackHandlers(options: {
             .strict()
             .parse(JSON.parse(new TextDecoder().decode(await readBody(request, 1_000_000))));
           const submission = interview.validateSubmission(data.record);
-          const receipts = verifyReceipts(data.receipts, data.submissionId, env, interview.name);
+          const receipts = verifyReceipts(data.receipts, data.submissionId, env, interview);
           if (submission.transcript.some((m) => m.audio?.some((i) => i >= receipts.length)))
             throw new FeedbackError(
               400,
@@ -270,7 +327,7 @@ export function createFeedbackHandlers(options: {
           return json(await upstream(storage().save(submission, receipts, data.submissionId)));
         },
         () => {
-          if (!request.headers.get("content-type")?.startsWith("application/json"))
+          if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))
             throw new FeedbackError(415, "Send JSON feedback with recording receipts.");
           declaredSize(request, 1_000_000);
         },

@@ -25,6 +25,13 @@ export interface InterviewSpec<Q extends Question = Question> {
   pathways: Readonly<Record<string, string>>;
   /** Facts about the client that are kept with the answers. Nothing else is accepted. */
   metadata: Readonly<Record<string, { label: string; schema: z.ZodType }>>;
+  /** Metadata the page also sends with each interviewer turn, for the model to read. */
+  turnMetadata?: readonly string[];
+  /**
+   * Sign recording receipts with the GitHub token when FEEDBACK_RECEIPT_SECRET is not set. Off
+   * unless chosen: it saves a setting, but a changed token then ends every outstanding receipt.
+   */
+  receiptsFromToken?: boolean;
   /** Answers shown on one line near the top of the written record. */
   headline?: readonly { label: string; id: string }[];
   sections: readonly { title: string; ids: readonly string[] | ((id: string) => boolean) }[];
@@ -48,7 +55,11 @@ export interface Submission {
   metadata: Record<string, unknown>;
 }
 export const SKIPPED = "(skipped)";
+/** Limits a page needs to know, so that it never sends what the server would refuse. */
+export const MAX_ANSWER = 4000;
 export const MAX_TURN_CHARACTERS = 24_000;
+export const MAX_TURN_MESSAGES = 40;
+export const MAX_RECORDINGS = 10;
 const skipped = z.literal(SKIPPED);
 function field(q: Question): z.ZodType {
   const values = (q.options ?? []).map((o) => o.value);
@@ -64,7 +75,7 @@ function field(q: Question): z.ZodType {
   if (q.type === "multi")
     return z.union([z.array(z.enum(values)).max(q.max ?? 30), skipped]);
   if (q.type === "choice") return z.union([z.enum(values), skipped]);
-  return z.string().max(4000);
+  return z.string().max(MAX_ANSWER);
 }
 
 export function defineInterview<Q extends Question>(spec: InterviewSpec<Q>) {
@@ -77,14 +88,26 @@ export function defineInterview<Q extends Question>(spec: InterviewSpec<Q>) {
 
   const fields: Record<string, z.ZodType> = Object.fromEntries([
     ...spec.questions.map((q) => [q.id, field(q)] as const),
-    ["summary", z.string().max(4000)] as const,
+    ["summary", z.string().max(MAX_ANSWER)] as const,
   ]);
   const answersSchema = z
     .object(Object.fromEntries(Object.entries(fields).map(([id, f]) => [id, f.optional()])))
     .strict();
+  const turnMetadata = z
+    .object(
+      Object.fromEntries(
+        (spec.turnMetadata ?? []).map((key) => {
+          const known = spec.metadata[key];
+          if (!known) throw new Error(`"${key}" is not in the metadata.`);
+          return [key, known.schema];
+        }),
+      ),
+    )
+    .partial()
+    .strict();
   const pathway = z.enum(Object.keys(spec.pathways));
   const message = z
-    .object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(4000) })
+    .object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(MAX_ANSWER) })
     .strict();
   const submissionSchema = z
     .object({
@@ -93,7 +116,7 @@ export function defineInterview<Q extends Question>(spec: InterviewSpec<Q>) {
       transcript: z
         .array(
           message
-            .extend({ audio: z.array(z.number().int().min(0).max(9)).max(10).optional() })
+            .extend({ audio: z.array(z.number().int().min(0).max(MAX_RECORDINGS - 1)).max(MAX_RECORDINGS).optional() })
             .strict(),
         )
         .max(160),
@@ -146,7 +169,7 @@ export function defineInterview<Q extends Question>(spec: InterviewSpec<Q>) {
     },
     validateTurn(input: unknown) {
       const r = z
-        .object({ pathway, messages: z.array(message).max(40).min(1), answers: answersSchema })
+        .object({ pathway, messages: z.array(message).max(MAX_TURN_MESSAGES).min(1), answers: answersSchema, metadata: turnMetadata.optional() })
         .strict()
         .refine(
           (r) =>
@@ -161,7 +184,7 @@ export function defineInterview<Q extends Question>(spec: InterviewSpec<Q>) {
       const total = () => contextSize + bounded.reduce((n, m) => n + m.content.length, 0);
       while (total() > MAX_TURN_CHARACTERS && bounded.length > 3) bounded.splice(1, 2);
       z.number().max(MAX_TURN_CHARACTERS).parse(total());
-      return { pathway: r.pathway as string, messages: bounded, answers: r.answers as Answers };
+      return { pathway: r.pathway as string, messages: bounded, answers: r.answers as Answers, metadata: r.metadata as Record<string, unknown> | undefined };
     },
     validateSubmission: (input: unknown) => submissionSchema.parse(input) as Submission,
   };

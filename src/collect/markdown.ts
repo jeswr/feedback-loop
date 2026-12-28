@@ -1,4 +1,4 @@
-import type { Interview, Submission } from "./interview.ts";
+import { type Answer, type Interview, type Question, SKIPPED, type Submission } from "./interview.ts";
 
 /** Neutralise mentions, HTML, links and Markdown structure from participant text. */
 export function escapeMarkdown(value: unknown): string {
@@ -8,8 +8,17 @@ export function escapeMarkdown(value: unknown): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/@/g, "@\u200d")
-    .replace(/[\\`*_{}[\]()#+.!|~-]/g, "\\$&")
+    .replace(/[\\`*_{}[\]()#+.!|~=-]/g, "\\$&")
     .replace(/\r?\n/g, "<br>\n");
+}
+/** An answer as a person reads it: an option's label, "3 of 7" for a rating. */
+export function displayAnswer(question: Question | undefined, value: Answer | undefined): string {
+  if (value === undefined) return "";
+  if (value === SKIPPED) return "Skipped";
+  if (question?.type === "scale" && typeof value === "number")
+    return `${value} of ${question.max ?? 7}`;
+  const label = (raw: string) => question?.options?.find((o) => o.value === raw)?.label ?? raw;
+  return Array.isArray(value) ? value.map(label).join(", ") : label(String(value));
 }
 /** GitHub titles are plain text, not Markdown. */
 export function plainTitle(value: string): string {
@@ -28,17 +37,22 @@ export function renderMarkdown(
 ): string {
   const a = s.answers;
   const name = (id: string) => escapeMarkdown(interview.questionById(id)?.text ?? id);
+  const shown = (id: string) => escapeMarkdown(displayAnswer(interview.questionById(id), a[id]));
   const section = (title: string, ids: readonly string[]) =>
-    `## ${title}\n\n${ids
-      .filter((id) => a[id] !== undefined)
-      .map((id) => `**${name(id)}**\n\n${escapeMarkdown(a[id])}`)
-      .join("\n\n")}`;
+    `## ${title}\n\n${
+      ids
+        .filter((id) => a[id] !== undefined)
+        .map((id) => `**${name(id)}**\n\n${shown(id)}`)
+        .join("\n\n") || "No answers."
+    }`;
   const ratings = Object.keys(a).filter((id) => interview.questionById(id)?.type === "scale");
   const sections = [
     `# ${interview.pathways[s.pathway] ?? s.pathway}`,
     `## Read-back\n\n${escapeMarkdown(a.summary ?? "Submitted before read-back.")}\n\nConfirmed: ${a.confirmed === "yes" ? "yes" : "no"}`,
-    ...(interview.headline ?? []).map(({ label, id }) => `${label}: ${escapeMarkdown(a[id])}`),
-    `## Ratings\n\n| Measure | Rating |\n| --- | --- |\n${ratings.map((id) => `| ${name(id)} | ${escapeMarkdown(a[id])} |`).join("\n")}`,
+    ...(interview.headline ?? []).map(({ label, id }) => `${label}: ${shown(id)}`),
+    ratings.length === 0
+      ? "## Ratings\n\nNo ratings."
+      : `## Ratings\n\n| Measure | Rating |\n| --- | --- |\n${ratings.map((id) => `| ${name(id)} | ${shown(id)} |`).join("\n")}`,
     ...interview.sections.map(({ title, ids }) =>
       section(title, typeof ids === "function" ? Object.keys(a).filter(ids) : ids),
     ),
@@ -46,7 +60,7 @@ export function renderMarkdown(
     `## Client\n\n${Object.entries(interview.metadata)
       .map(([key, { label }]) => `${label}: ${escapeMarkdown(s.metadata[key])}`)
       .join("\n\n")}`,
-    `## Recordings\n\n${audio.map((url, i) => `- [Audio ${i + 1}](${url})`).join("\n")}`,
+    `## Recordings\n\n${audio.map((url, i) => `- [Audio ${i + 1}](${url})`).join("\n") || "None."}`,
   ];
   const ending = options.recordUrl
     ? `\n\nFull record: [submission.json](${options.recordUrl})`

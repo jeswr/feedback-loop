@@ -1,5 +1,5 @@
 import { INTERVIEW, INTERVIEWER } from "./interview.ts";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { signReceipt } from "../../src/collect/receipts.ts";
 import { createLimiter } from "../../src/collect/security.ts";
 import { createFeedbackHandlers } from "../../src/collect/handlers.ts";
@@ -101,7 +101,7 @@ it("does not mark done until read-back is confirmed", async () => {
           request({
             ...turn,
             answers: { summary: "You said this" },
-            messages: [{ role: "user", content: "Yes" }],
+            messages: [{ role: "assistant", content: "You said this. Did I get that right?" }, { role: "user", content: "Yes" }],
           }),
         )
       ).json()
@@ -160,7 +160,7 @@ const submission = INTERVIEW.validateSubmission({
 const submissionId = "11111111-1111-4111-8111-111111111111";
 const otherId = "22222222-2222-4222-8222-222222222222";
 const receipt = () =>
-  signReceipt({ submissionId, sha: "a".repeat(40), size: webm.length, ext: "webm" }, env, "invented");
+  signReceipt({ submissionId, sha: "a".repeat(40), size: webm.length, ext: "webm" }, env, { name: "invented" });
 const audioRequest = (bytes = webm, mime = "audio/webm", origin = "https://app.test") =>
   new Request(`https://app.test/api/feedback/audio?submissionId=${submissionId}`, {
     method: "POST",
@@ -259,7 +259,7 @@ it("merges coerced model updates with collected answers and ignores unrecognised
 it("rechecks repository privacy for submission after an earlier upload", async () => {
   const transport = vi
     .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ private: true, default_branch: "main" }))
+    .mockResolvedValueOnce(Response.json({ private: true, visibility: "private", default_branch: "main" }))
     .mockResolvedValueOnce(Response.json({ sha: "a".repeat(40) }))
     .mockResolvedValueOnce(Response.json({ private: false, default_branch: "main" }));
   try {
@@ -480,4 +480,65 @@ it("sends machine-readable codes for invalid bodies and unexpected failures", as
   );
   expect(upstream.status).toBe(502);
   expect(await upstream.json()).toMatchObject({ code: "upstream" });
+});
+
+describe("the read-back", () => {
+  const say = (value: object) => ({ complete: vi.fn().mockResolvedValue(JSON.stringify(value)) });
+  const closing = { reply: "Thanks", updates: [{ id: "summary", value: "Something else" }], nextQuestionId: "none", done: true };
+  const ask = async (client: ReturnType<typeof say>, input: object) =>
+    (await handlers({ client }).turn(request({ ...turn, ...input }))).json();
+  const shown = { role: "assistant", content: "You  said\nthis. Did I get that right?" };
+
+  it("keeps the summary the person confirmed, whatever the model sends", async () => {
+    const result = await ask(say(closing), {
+      answers: { summary: "You said this" },
+      messages: [shown, { role: "user", content: "Yes, that’s right" }],
+    });
+    expect(result).toMatchObject({ done: true, answers: { summary: "You said this", confirmed: "yes" } });
+  });
+  it.each([
+    ["was not shown the summary", { role: "assistant", content: "Did I get that right?" }, "Yes"],
+    ["corrected it", shown, "Yes, but I never tried tasks"],
+  ])("does not count someone who %s", async (_name, previous, content) => {
+    const result = await ask(say({ ...closing, nextQuestionId: "general" }), {
+      answers: { summary: "You said this", confirmed: "yes" },
+      messages: [previous, { role: "user", content }],
+    });
+    expect(result.done).toBe(false);
+    expect(result.answers.confirmed).toBeUndefined();
+  });
+  it("shows the stored summary when the model leaves it out, and refuses to ask about nothing", async () => {
+    const asking = { reply: "Did I get that right?", updates: [{ id: "summary", value: "Your words" }], nextQuestionId: "confirmed", done: false };
+    expect((await ask(say(asking), {})).reply).toBe("Your words\n\nDid I get that right?");
+    expect((await handlers({ client: say({ ...asking, updates: [] }) }).turn(request(turn))).status).toBe(502);
+  });
+});
+
+describe("the status", () => {
+  const get = () => new Request("https://app.test/api", { headers: { Origin: "https://app.test" } });
+  it("says sending is on only while the repository answers as private, and asks rarely", async () => {
+    let now = 0;
+    const ready = vi.fn().mockResolvedValue(false);
+    const store = { ready, upload: vi.fn(), save: vi.fn() };
+    const h = handlers({ store, now: () => now });
+    expect(await (await h.status(get())).json()).toEqual({ interviewer: true, sending: false });
+    await h.status(get());
+    expect(ready).toHaveBeenCalledTimes(1);
+    now = 60_001;
+    ready.mockResolvedValue(true);
+    expect((await (await h.status(get())).json()).sending).toBe(true);
+    now += 599_000;
+    await h.status(get());
+    expect(ready).toHaveBeenCalledTimes(2);
+  });
+  it("says both are off when nothing is set up", async () => {
+    const off = createFeedbackHandlers({ interview: INTERVIEW, interviewer: INTERVIEWER, env: { FEEDBACK_ALLOWED_ORIGINS: "https://app.test" }, limiter: createLimiter() });
+    expect(await (await off.status(get())).json()).toEqual({ interviewer: false, sending: false });
+  });
+  it("counts a repository that colleagues can read as not private", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ private: true, visibility: "internal", default_branch: "main" })));
+    const h = handlers({ env: { ...env, FEEDBACK_GITHUB_REPO: "owner/repo" } });
+    expect((await (await h.status(get())).json()).sending).toBe(false);
+    vi.unstubAllGlobals();
+  });
 });

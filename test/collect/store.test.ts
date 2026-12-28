@@ -36,8 +36,8 @@ const head = "b".repeat(40);
 const baseTree = "c".repeat(40);
 const treeSha = "d".repeat(40);
 const submissionId = "11111111-1111-4111-8111-111111111111";
-const receipt = signReceipt({ submissionId, sha, size: 2, ext: "webm" }, env, "invented");
-const metadata = { private: true, default_branch: "team/main" };
+const receipt = signReceipt({ submissionId, sha, size: 2, ext: "webm" }, env, { name: "invented" });
+const metadata = { private: true, visibility: "private", default_branch: "team/main" };
 function commitResponses(
   transport: ReturnType<typeof vi.fn<typeof fetch>>,
   conflict = false,
@@ -158,7 +158,7 @@ it("uploads a base64 Git blob, signs its receipt and reads private repository me
     },
     submissionId,
   );
-  expect(verifyReceipts([uploaded], submissionId, env, "invented")).toEqual([uploaded]);
+  expect(verifyReceipts([uploaded], submissionId, env, { name: "invented" })).toEqual([uploaded]);
   expect(bodies(transport)[1]).toEqual({ content: "AQI=", encoding: "base64" });
   // Subsequent save uses cached metadata and the audio SHA without uploading it again.
   commitResponses(transport);
@@ -275,7 +275,7 @@ it("bounds long issue answers and transcript before closing details and appendin
 it("writes the project's own sections", () => {
   const md = renderMarkdown(INTERVIEW, submission);
   expect(md).toContain("# Guided interview");
-  expect(md).toContain("Apps tried: drive");
+  expect(md).toContain("Apps tried: DRIVE");
   expect(md).toContain("## Values\n\n**About values\\_control**\n\nMine");
   expect(md).toContain("Walkthrough: drive");
 });

@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import type { Interview } from "./interview.ts";
 import { type FeedbackEnv, FeedbackError } from "./security.ts";
 
 export const MAX_AUDIO_BYTES = 3 * 1024 * 1024;
@@ -17,10 +18,15 @@ export const receiptSchema = z
   .strict();
 export type AudioReceipt = z.infer<typeof receiptSchema>;
 type BlobReceipt = Omit<AudioReceipt, "sig">;
-function signature(receipt: BlobReceipt, expiry: number, env: FeedbackEnv, name: string): string {
-  // A dedicated secret only: a write-capable GitHub token must never double as a MAC key,
-  // and rotating the token must not silently invalidate outstanding receipts.
-  const secret = env.FEEDBACK_RECEIPT_SECRET?.trim();
+/** The name keeps one project's receipts worthless in another. */
+type Signer = Pick<Interview, "name" | "receiptsFromToken">;
+const secretOf = (env: FeedbackEnv, signer: Signer) =>
+  env.FEEDBACK_RECEIPT_SECRET?.trim() ||
+  (signer.receiptsFromToken ? env.FEEDBACK_GITHUB_TOKEN?.trim() : undefined);
+function signature(receipt: BlobReceipt, expiry: number, env: FeedbackEnv, signer: Signer): string {
+  // A dedicated secret unless the project says otherwise: rotating a GitHub token that doubles as
+  // the key also ends every outstanding receipt.
+  const secret = secretOf(env, signer);
   if (!secret)
     throw new FeedbackError(
       503,
@@ -29,7 +35,7 @@ function signature(receipt: BlobReceipt, expiry: number, env: FeedbackEnv, name:
       "unavailable",
     );
   const key = createHmac("sha256", secret)
-    .update(`${name}-feedback-receipts:v2:${env.FEEDBACK_GITHUB_REPO?.trim() ?? ""}`)
+    .update(`${signer.name}-feedback-receipts:v2:${env.FEEDBACK_GITHUB_REPO?.trim() ?? ""}`)
     .digest();
   return createHmac("sha256", key)
     .update(`${receipt.submissionId}|${receipt.sha}|${receipt.size}|${receipt.ext}|${expiry}`)
@@ -38,21 +44,20 @@ function signature(receipt: BlobReceipt, expiry: number, env: FeedbackEnv, name:
 export function signReceipt(
   receipt: BlobReceipt,
   env: FeedbackEnv,
-  /** The interview's name, so that one project's receipts are worth nothing in another. */
-  name: string,
+  signer: Signer,
   now = Date.now(),
 ): AudioReceipt {
   const expiry = now + LIFETIME;
-  return { ...receipt, sig: `${expiry}.${signature(receipt, expiry, env, name)}` };
+  return { ...receipt, sig: `${expiry}.${signature(receipt, expiry, env, signer)}` };
 }
 /** True when the secret that signs receipts is configured; storage fails closed without it. */
-export const receiptSecretConfigured = (env: FeedbackEnv) => !!env.FEEDBACK_RECEIPT_SECRET?.trim();
+export const receiptSecretConfigured = (env: FeedbackEnv, signer: Signer) =>
+  Boolean(secretOf(env, signer));
 export function verifyReceipts(
   input: unknown,
   submissionId: string,
   env: FeedbackEnv,
-  /** The interview's name, so that one project's receipts are worth nothing in another. */
-  name: string,
+  signer: Signer,
   now = Date.now(),
 ): AudioReceipt[] {
   const receipts = z.array(receiptSchema).max(10).parse(input);
@@ -61,7 +66,7 @@ export function verifyReceipts(
     const [timestamp = "", digest = ""] = receipt.sig.split(".");
     const expiry = Number(timestamp);
     const valid = timingSafeEqual(
-      Buffer.from(signature(receipt, expiry, env, name), "hex"),
+      Buffer.from(signature(receipt, expiry, env, signer), "hex"),
       Buffer.from(digest, "hex"),
     );
     // Only this service can issue a signature for a known uploaded blob.

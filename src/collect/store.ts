@@ -11,6 +11,8 @@ import { type FeedbackEnv, FeedbackError, githubBackoff } from "./security.ts";
 import type { Interview, Submission } from "./interview.ts";
 
 export interface FeedbackStore {
+  /** Whether the repository answers and is private: the check that every write makes. */
+  ready(): Promise<boolean>;
   upload(audio: AudioFile, submissionId: string): Promise<AudioReceipt>;
   save(
     submission: Submission,
@@ -78,8 +80,8 @@ export function createGithubStore(
     if (
       !token ||
       !repo ||
-      !receiptSecretConfigured(env) ||
-      !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)
+      !receiptSecretConfigured(env, interview) ||
+      !/^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/.test(repo)
     )
       throw new FeedbackError(
         503,
@@ -96,7 +98,7 @@ export function createGithubStore(
           "storage_busy",
         );
       const data = await response.json().catch(() => ({}));
-      if (data.private !== true || typeof data.default_branch !== "string" || !data.default_branch)
+      if (data.private !== true || data.visibility !== "private" || typeof data.default_branch !== "string" || !data.default_branch)
         throw new FeedbackError(
           503,
           "Private feedback storage is unavailable. Download your feedback to keep it.",
@@ -119,6 +121,14 @@ export function createGithubStore(
     );
   const textBlob = (text: string) => blob(new TextEncoder().encode(text));
   return {
+    async ready() {
+      try {
+        await metadata();
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async upload(audio, submissionId) {
       githubBackoff.check();
       await metadata();
@@ -127,7 +137,7 @@ export function createGithubStore(
       return signReceipt(
         { submissionId, sha, size: audio.bytes.length, ext: audio.ext },
         env,
-        interview.name,
+        interview,
         now().getTime(),
       );
     },

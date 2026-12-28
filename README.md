@@ -24,17 +24,17 @@ import { createFeedbackHandlers, defineInterview, WIRE_RULES } from "@jeswr/feed
 
 const interview = defineInterview({ name, title, questions, pathways, metadata, sections });
 const handlers = createFeedbackHandlers({ interview, interviewer: { model, prompt }, env: process.env });
-// handlers.get, .turn, .audio, .submit and .options each take a Request and return a Response
+// handlers.status, .turn, .audio, .submit and .options each take a Request and return a Response
 ```
 
-`test/collect/interview.ts` is a complete example. The question list decides what answers are accepted: a model's answer that does not fit its question is dropped, and an interview is finished only after the person's own yes.
+`test/collect/interview.ts` is a complete example. The question list decides what answers are accepted: a model's answer that does not fit its question is dropped, and an interview is finished only after the person's own yes to the summary they were shown, word for word. `handlers.status` says whether the interviewer and sending are switched on.
 
 | Variable | What it does |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Turns the interviewer on |
 | `FEEDBACK_MODEL` | Replaces the interview's model |
 | `FEEDBACK_GITHUB_REPO`, `FEEDBACK_GITHUB_TOKEN` | Where submissions go. The repository must be private, and this is checked before every write |
-| `FEEDBACK_RECEIPT_SECRET` | Signs recordings between upload and submission. Nothing is stored without it |
+| `FEEDBACK_RECEIPT_SECRET` | Signs recordings between upload and submission. Nothing is stored without it, unless the interview sets `receiptsFromToken` |
 | `FEEDBACK_ALLOWED_ORIGINS` | The pages that may send feedback, instead of the interview's own list |
 
 Limits on requests are counted in memory, per server. The visitor's address comes from `x-real-ip` or `x-forwarded-for`, so the server must sit behind a proxy that sets them.
@@ -43,4 +43,4 @@ Every project uses its own repository and secrets. Receipts are tied to the inte
 
 ## Where it comes from
 
-The notes and requirements are adapted from [Concord](https://github.com/standards-concord/standards-concord). The interview is from the Solid App Suite, `apps/suite/src/feedback` in [solid-sdk](https://github.com/jeswr/solid-sdk), with the questions, wording and addresses taken out. Both are MIT licensed, as is this.
+The notes and requirements are adapted from [Concord](https://github.com/standards-concord/standards-concord). The interview is from the Solid App Suite, `apps/suite/src/feedback` in [solid-sdk](https://github.com/jeswr/solid-sdk), with the questions, wording and addresses taken out. The read-back check and the status come from the feedback page of [solid-mortgage](https://github.com/jeswr/solid-mortgage). All are MIT licensed, as is this.

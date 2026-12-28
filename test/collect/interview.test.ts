@@ -37,9 +37,9 @@ it("lets the model name only this project's questions", () => {
 it("does not accept one project's receipt in another that shares the secret and the repository", () => {
   const env = { FEEDBACK_RECEIPT_SECRET: "same", FEEDBACK_GITHUB_REPO: "a/b" };
   const submissionId = "11111111-1111-4111-8111-111111111111";
-  const receipt = signReceipt({ submissionId, sha: "a".repeat(40), size: 1, ext: "webm" }, env, "one");
-  expect(verifyReceipts([receipt], submissionId, env, "one")).toEqual([receipt]);
-  expect(() => verifyReceipts([receipt], submissionId, env, "two")).toThrow();
+  const receipt = signReceipt({ submissionId, sha: "a".repeat(40), size: 1, ext: "webm" }, env, { name: "one" });
+  expect(verifyReceipts([receipt], submissionId, env, { name: "one" })).toEqual([receipt]);
+  expect(() => verifyReceipts([receipt], submissionId, env, { name: "two" })).toThrow();
 });
 it("keeps Node out of what a page loads", () => {
   const seen = new Set<string>();
@@ -53,4 +53,14 @@ it("keeps Node out of what a page loads", () => {
   };
   walk(join(import.meta.dirname, "../../src/collect/browser.ts"));
   expect(seen.size).toBeGreaterThan(2);
+});
+
+it("reads only the metadata a project allows with a turn, and tells the model", () => {
+  const spec = { ...INTERVIEW, turnMetadata: ["version"] };
+  const interview = defineInterview(spec);
+  const turn = { pathway: "quick", messages: [{ role: "user", content: "Hello" }], answers: {}, metadata: { version: "2" } };
+  expect(JSON.stringify(buildModelRequest(interview, INTERVIEWER, turn).messages[0])).toContain("Version: ");
+  expect(() => interview.validateTurn({ ...turn, metadata: { commit: "x" } })).toThrow();
+  expect(() => INTERVIEW.validateTurn(turn)).toThrow();
+  expect(() => defineInterview({ ...spec, turnMetadata: ["nothing"] })).toThrow();
 });

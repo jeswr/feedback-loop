@@ -34,7 +34,7 @@ function github() {
 async function client() {
   vi.resetModules();
   const { createFeedbackHandlers } = await import("../../src/collect/handlers.ts");
-  const receipts = [signReceipt({ submissionId, sha: "a".repeat(40), size: 12, ext: "webm" }, env, "invented")];
+  const receipts = [signReceipt({ submissionId, sha: "a".repeat(40), size: 12, ext: "webm" }, env, { name: "invented" })];
   // A new handler/store per request exercises the same lifecycle as the production route.
   return {
     submit: (nextRecord = record, nextReceipts = receipts, id = submissionId) =>
@@ -69,7 +69,7 @@ it("repeated POSTs return the original reference and reject changed records or a
   );
   const changedAudio = signReceipt(
     { submissionId, sha: "b".repeat(40), size: 12, ext: "webm" },
-    env, "invented",
+    env, { name: "invented" },
   );
   expect((await h.submit(record, [changedAudio])).status).toBe(409);
   expect(api.records).toHaveLength(1);
