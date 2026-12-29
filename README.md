@@ -7,13 +7,15 @@ Collects feedback about an app, turns it into numbered requirements that can be 
 | `@jeswr/feedback-loop` | The note: making it, checking it, taking it back | Nothing; runs in a browser |
 | `@jeswr/feedback-loop/react` | `useFeedback`: all a feedback form does, and nothing about how it looks | React |
 | `@jeswr/feedback-loop/requirements` | The list, the counting and what may happen next | |
-| `@jeswr/feedback-loop/gate` | Reads a change and says whether a person has to | |
+| `@jeswr/feedback-loop/gate` | Reads a change and says whether a person has to | `vite` |
 | `@jeswr/feedback-loop/conversation` | Feedback caught in a conversation: noticing it, showing exactly what would be shared, asking, and reading a clear yes. The project passes in its own safety check, which always goes first | |
 | `@jeswr/feedback-loop/rules` | The type for what a project decides for itself | |
 | `@jeswr/feedback-loop/interview` | The interview's questions and checks, for the page that asks them | Runs in a browser |
 | `@jeswr/feedback-loop/collect` | A feedback interview: checked answers, a model as interviewer, voice recordings, and storage in a private GitHub repository | A server; `@anthropic-ai/sdk` for the interviewer |
 
 ## Notes and requirements
+
+The `feedback` command needs both optional peers (`npm install -D tsx@^4.23.15 vite@^8.4.6`). If you import `@jeswr/feedback-loop/gate` directly, you only need `vite`. The `./interview`, `./collect` and `./conversation` imports work without either tool.
 
 Put the project's rules in `feedback.config.ts` at the top of its repository and run `npx feedback` for the commands. `test/rules.ts` is a complete example, for an invented library. This part sends nothing and has no address to send to: the project passes in what happens to a finished note.
 

@@ -13,3 +13,20 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Load the packed library without tsx or vite
+        run: |
+          consumer=$(mktemp -d)
+          npm pack --pack-destination "$consumer"
+          cd "$consumer"
+          npm install --ignore-scripts ./*.tgz
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { createRequire } from 'node:module';
+          const require = createRequire(import.meta.resolve('@jeswr/feedback-loop'));
+          for (const tool of ['tsx', 'vite']) {
+            assert.throws(() => require.resolve(tool), { code: 'MODULE_NOT_FOUND' });
+          }
+          for (const entry of ['interview', 'collect', 'conversation']) {
+            await import(`@jeswr/feedback-loop/${entry}`);
+          }
+          JS

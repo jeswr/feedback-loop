@@ -24,9 +24,19 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": { "tsx": "^4.23.15", "vite": "^8.4.6", "zod": "^4.6.6" },
-  "peerDependencies": { "@anthropic-ai/sdk": ">=1.4.0", "react": ">=18" },
-  "peerDependenciesMeta": { "@anthropic-ai/sdk": { "optional": true }, "react": { "optional": true } },
+  "dependencies": { "zod": "^4.6.6" },
+  "peerDependencies": {
+    "@anthropic-ai/sdk": ">=1.4.0",
+    "react": ">=18",
+    "tsx": "^4.23.15",
+    "vite": "^8.4.6"
+  },
+  "peerDependenciesMeta": {
+    "@anthropic-ai/sdk": { "optional": true },
+    "react": { "optional": true },
+    "tsx": { "optional": true },
+    "vite": { "optional": true }
+  },
   "devDependencies": {
     "@anthropic-ai/sdk": "1.4.0",
     "@testing-library/react": "^16.3.0",
@@ -35,7 +45,9 @@
     "jsdom": "^29.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }
